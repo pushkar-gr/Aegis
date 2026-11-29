@@ -7,10 +7,14 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+// refreshTokenLifetime is how long a refresh token is valid.
+const refreshTokenLifetime = 7 * 24 * time.Hour
 
 // AuthConfig holds JWT signing configuration.
 type AuthConfig struct {
@@ -136,7 +140,7 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 		return nil, fmt.Errorf("failed to get user ID: %w", err)
 	}
 
-	refreshExpiry := time.Now().Add(7 * 24 * time.Hour)
+	refreshExpiry := time.Now().Add(refreshTokenLifetime)
 	if err := s.userRepo.CreateRefreshToken(refreshToken, userID, refreshExpiry); err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
@@ -214,12 +218,22 @@ func (s *authService) GetCurrentUser(username string) (*CurrentUserInfo, error) 
 }
 
 func (s *authService) RefreshToken(token string) (*TokenResult, error) {
-	userID, err := s.userRepo.DeleteRefreshTokenWithAccountCheck(token)
+	newRefreshToken, err := utils.GenerateSecureToken(32)
 	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
+		return nil, fmt.Errorf("refresh token generation error: %w", err)
+	}
+
+	refreshExpiry := time.Now().Add(refreshTokenLifetime)
+	userID, err := s.userRepo.RotateRefreshToken(token, newRefreshToken, refreshExpiry)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrRefreshTokenReused):
+			log.Printf("[auth] SECURITY: refresh token reuse detected for user id %d; token family revoked", userID)
+			return nil, ErrInvalidRefreshToken
+		case errors.Is(err, repository.ErrNotFound):
 			return nil, ErrInvalidRefreshToken
 		}
-		return nil, fmt.Errorf("failed to delete refresh token with account check: %w", err)
+		return nil, fmt.Errorf("failed to rotate refresh token: %w", err)
 	}
 
 	username, roleName, provider, roleID, _, err := s.userRepo.GetFullInfoByID(userID)
@@ -228,16 +242,6 @@ func (s *authService) RefreshToken(token string) (*TokenResult, error) {
 			return nil, ErrInvalidRefreshToken
 		}
 		return nil, fmt.Errorf("failed to look up user: %w", err)
-	}
-
-	newRefreshToken, err := utils.GenerateSecureToken(32)
-	if err != nil {
-		return nil, fmt.Errorf("refresh token generation error: %w", err)
-	}
-
-	refreshExpiry := time.Now().Add(7 * 24 * time.Hour)
-	if err := s.userRepo.CreateRefreshToken(newRefreshToken, userID, refreshExpiry); err != nil {
-		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
 
 	expiresAt := time.Now().Add(s.cfg.TokenLifetime)

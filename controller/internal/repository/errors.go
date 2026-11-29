@@ -17,6 +17,10 @@ var (
 	// ErrDuplicate is returned when a write violates a UNIQUE or PRIMARY KEY
 	// constraint. The original driver error stays in the chain.
 	ErrDuplicate = errors.New("duplicate record")
+
+	// ErrRefreshTokenReused is returned when a refresh token that was already rotated is presented
+	// again. The token family has been revoked by the time this error is returned.
+	ErrRefreshTokenReused = errors.New("refresh token reuse detected")
 )
 
 // translateWriteError converts driver-specific constraint failures into

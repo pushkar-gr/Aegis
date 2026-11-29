@@ -15,7 +15,7 @@ import (
 	"testing/fstest"
 )
 
-const latestVersion = 8
+const latestVersion = 9
 
 func openRawFK(t *testing.T, path, foreignKeys string) *sql.DB {
 	t.Helper()

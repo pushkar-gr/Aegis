@@ -2,6 +2,7 @@ package repository
 
 import (
 	"Aegis/controller/internal/models"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -29,10 +30,8 @@ type UserRepository interface {
 	AddExtraService(userID, serviceID int) error
 	RemoveExtraService(userID, serviceID int) error
 	CreateRefreshToken(token string, userID int, expiresAt time.Time) error
-	GetRefreshToken(token string) (userID int, err error)
-	DeleteRefreshToken(token string) error
+	RotateRefreshToken(oldToken, newToken string, newExpiresAt time.Time) (userID int, err error)
 	DeleteUserRefreshTokens(userID int) error
-	DeleteRefreshTokenWithAccountCheck(token string) (userID int, err error)
 	CleanupExpiredRefreshTokens() error
 	GetByProviderAndID(provider, providerID string) (*models.User, error)
 	CreateOIDCUser(username, provider, providerID, email string, roleID int) (*models.User, error)
@@ -44,32 +43,29 @@ type UserRepository interface {
 }
 
 type userRepo struct {
-	db                                     *sql.DB
-	stmtGetCredentials                     *sql.Stmt
-	stmtGetIDAndRole                       *sql.Stmt
-	stmtUpdatePassword                     *sql.Stmt
-	stmtGetPasswordHash                    *sql.Stmt
-	stmtGetAll                             *sql.Stmt
-	stmtCreate                             *sql.Stmt
-	stmtDelete                             *sql.Stmt
-	stmtGetRoleNameByUserID                *sql.Stmt
-	stmtGetRoleNameByUsername              *sql.Stmt
-	stmtGetRoleNameByRoleId                *sql.Stmt
-	stmtUpdateRole                         *sql.Stmt
-	stmtResetPassword                      *sql.Stmt
-	stmtGetExtraServices                   *sql.Stmt
-	stmtAddExtraService                    *sql.Stmt
-	stmtRemoveExtraService                 *sql.Stmt
-	stmtCreateRefreshToken                 *sql.Stmt
-	stmtGetRefreshToken                    *sql.Stmt
-	stmtDeleteRefreshToken                 *sql.Stmt
-	stmtDeleteUserRefreshTokens            *sql.Stmt
-	stmtDeleteRefreshTokenWithAccountCheck *sql.Stmt
-	stmtGetByProviderAndID                 *sql.Stmt
-	stmtGetFullInfoByID                    *sql.Stmt
-	stmtGetIDByUsername                    *sql.Stmt
-	stmtGetProvider                        *sql.Stmt
-	stmtGetRoleAndID                       *sql.Stmt
+	db                          *sql.DB
+	stmtGetCredentials          *sql.Stmt
+	stmtGetIDAndRole            *sql.Stmt
+	stmtUpdatePassword          *sql.Stmt
+	stmtGetPasswordHash         *sql.Stmt
+	stmtGetAll                  *sql.Stmt
+	stmtCreate                  *sql.Stmt
+	stmtDelete                  *sql.Stmt
+	stmtGetRoleNameByUserID     *sql.Stmt
+	stmtGetRoleNameByUsername   *sql.Stmt
+	stmtGetRoleNameByRoleId     *sql.Stmt
+	stmtUpdateRole              *sql.Stmt
+	stmtResetPassword           *sql.Stmt
+	stmtGetExtraServices        *sql.Stmt
+	stmtAddExtraService         *sql.Stmt
+	stmtRemoveExtraService      *sql.Stmt
+	stmtCreateRefreshToken      *sql.Stmt
+	stmtDeleteUserRefreshTokens *sql.Stmt
+	stmtGetByProviderAndID      *sql.Stmt
+	stmtGetFullInfoByID         *sql.Stmt
+	stmtGetIDByUsername         *sql.Stmt
+	stmtGetProvider             *sql.Stmt
+	stmtGetRoleAndID            *sql.Stmt
 }
 
 // NewUserRepository prepares all statements and returns a UserRepository.
@@ -78,31 +74,28 @@ func NewUserRepository(db *sql.DB) (UserRepository, error) {
 	var err error
 
 	queries := map[**sql.Stmt]string{
-		&r.stmtGetCredentials:                     "SELECT COALESCE(password, ''), is_active FROM users WHERE username = ?",
-		&r.stmtGetIDAndRole:                       "SELECT id, role_id FROM users WHERE username = ?",
-		&r.stmtUpdatePassword:                     "UPDATE users SET password = ? WHERE username = ?",
-		&r.stmtGetPasswordHash:                    "SELECT COALESCE(password, '') FROM users WHERE username = ?",
-		&r.stmtGetAll:                             "SELECT id, username, role_id, is_active FROM users",
-		&r.stmtCreate:                             "INSERT INTO users (username, password, role_id) VALUES (?, ?, ?)",
-		&r.stmtDelete:                             "DELETE FROM users WHERE id = ?",
-		&r.stmtGetRoleNameByUserID:                "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
-		&r.stmtGetRoleNameByUsername:              "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
-		&r.stmtGetRoleNameByRoleId:                "SELECT name FROM roles WHERE id = ?",
-		&r.stmtUpdateRole:                         "UPDATE users SET role_id = ? WHERE id = ?",
-		&r.stmtResetPassword:                      "UPDATE users SET password = ? WHERE id = ?",
-		&r.stmtGetExtraServices:                   "SELECT s.id, s.name, s.hostname, s.ip, s.port, s.description, s.created_at FROM services s JOIN user_extra_services ues ON s.id = ues.service_id WHERE ues.user_id = ?",
-		&r.stmtAddExtraService:                    "INSERT OR IGNORE INTO user_extra_services (user_id, service_id) VALUES (?, ?)",
-		&r.stmtRemoveExtraService:                 "DELETE FROM user_extra_services WHERE user_id = ? AND service_id = ?",
-		&r.stmtCreateRefreshToken:                 "INSERT INTO refresh_tokens (token, user_id, expires_at) VALUES (?, ?, ?)",
-		&r.stmtGetRefreshToken:                    "SELECT user_id FROM refresh_tokens WHERE token = ? AND expires_at > ?",
-		&r.stmtDeleteRefreshToken:                 "DELETE FROM refresh_tokens WHERE token = ?",
-		&r.stmtDeleteUserRefreshTokens:            "DELETE FROM refresh_tokens WHERE user_id = ?",
-		&r.stmtDeleteRefreshTokenWithAccountCheck: "DELETE FROM refresh_tokens WHERE token = ? AND expires_at > ? AND user_id IN (SELECT id FROM users WHERE is_active = true) RETURNING user_id",
-		&r.stmtGetByProviderAndID:                 "SELECT id, username, role_id, is_active, provider, provider_id FROM users WHERE provider = ? AND provider_id = ?",
-		&r.stmtGetFullInfoByID:                    "SELECT u.username, r.name, r.id, u.is_active, COALESCE(u.provider, 'local') FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
-		&r.stmtGetIDByUsername:                    "SELECT id FROM users WHERE username = ?",
-		&r.stmtGetProvider:                        "SELECT COALESCE(provider, 'local') FROM users WHERE username = ?",
-		&r.stmtGetRoleAndID:                       "SELECT r.name, r.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
+		&r.stmtGetCredentials:          "SELECT COALESCE(password, ''), is_active FROM users WHERE username = ?",
+		&r.stmtGetIDAndRole:            "SELECT id, role_id FROM users WHERE username = ?",
+		&r.stmtUpdatePassword:          "UPDATE users SET password = ? WHERE username = ?",
+		&r.stmtGetPasswordHash:         "SELECT COALESCE(password, '') FROM users WHERE username = ?",
+		&r.stmtGetAll:                  "SELECT id, username, role_id, is_active FROM users",
+		&r.stmtCreate:                  "INSERT INTO users (username, password, role_id) VALUES (?, ?, ?)",
+		&r.stmtDelete:                  "DELETE FROM users WHERE id = ?",
+		&r.stmtGetRoleNameByUserID:     "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
+		&r.stmtGetRoleNameByUsername:   "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
+		&r.stmtGetRoleNameByRoleId:     "SELECT name FROM roles WHERE id = ?",
+		&r.stmtUpdateRole:              "UPDATE users SET role_id = ? WHERE id = ?",
+		&r.stmtResetPassword:           "UPDATE users SET password = ? WHERE id = ?",
+		&r.stmtGetExtraServices:        "SELECT s.id, s.name, s.hostname, s.ip, s.port, s.description, s.created_at FROM services s JOIN user_extra_services ues ON s.id = ues.service_id WHERE ues.user_id = ?",
+		&r.stmtAddExtraService:         "INSERT OR IGNORE INTO user_extra_services (user_id, service_id) VALUES (?, ?)",
+		&r.stmtRemoveExtraService:      "DELETE FROM user_extra_services WHERE user_id = ? AND service_id = ?",
+		&r.stmtCreateRefreshToken:      "INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)",
+		&r.stmtDeleteUserRefreshTokens: "DELETE FROM refresh_tokens WHERE user_id = ?",
+		&r.stmtGetByProviderAndID:      "SELECT id, username, role_id, is_active, provider, provider_id FROM users WHERE provider = ? AND provider_id = ?",
+		&r.stmtGetFullInfoByID:         "SELECT u.username, r.name, r.id, u.is_active, COALESCE(u.provider, 'local') FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
+		&r.stmtGetIDByUsername:         "SELECT id FROM users WHERE username = ?",
+		&r.stmtGetProvider:             "SELECT COALESCE(provider, 'local') FROM users WHERE username = ?",
+		&r.stmtGetRoleAndID:            "SELECT r.name, r.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
 	}
 
 	for stmt, query := range queries {
@@ -250,30 +243,78 @@ func (r *userRepo) RemoveExtraService(userID, serviceID int) error {
 }
 
 func (r *userRepo) CreateRefreshToken(token string, userID int, expiresAt time.Time) error {
-	_, err := r.stmtCreateRefreshToken.Exec(hashRefreshToken(token), userID, expiresAt.UTC())
+	familyID, err := newTokenFamilyID()
+	if err != nil {
+		return err
+	}
+	_, err = r.stmtCreateRefreshToken.Exec(hashRefreshToken(token), userID, familyID, expiresAt.UTC())
 	return err
 }
 
-func (r *userRepo) GetRefreshToken(token string) (int, error) {
-	var userID int
-	err := r.stmtGetRefreshToken.QueryRow(hashRefreshToken(token), time.Now().UTC()).Scan(&userID)
-	return userID, err
-}
+func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt time.Time) (int, error) {
+	oldHash, newHash := hashRefreshToken(oldToken), hashRefreshToken(newToken)
+	now := time.Now().UTC()
 
-func (r *userRepo) DeleteRefreshToken(token string) error {
-	_, err := r.stmtDeleteRefreshToken.Exec(hashRefreshToken(token))
-	return err
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`UPDATE refresh_tokens SET used_at = ? WHERE token = ? AND used_at IS NULL AND expires_at > ?
+		   AND user_id IN (SELECT id FROM users WHERE is_active = true)`,
+		sqliteTimestamp(now), oldHash, now)
+	if err != nil {
+		return 0, err
+	}
+	consumed, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+
+	var (
+		userID   int
+		familyID string
+	)
+	if consumed == 1 {
+		if err := tx.QueryRow(`SELECT user_id, family_id FROM refresh_tokens WHERE token = ?`, oldHash).Scan(&userID, &familyID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)`,
+			newHash, userID, familyID, newExpiresAt.UTC()); err != nil {
+			return 0, err
+		}
+		return userID, tx.Commit()
+	}
+
+	var recentlyUsed bool
+	err = tx.QueryRow(
+		`SELECT user_id, family_id, used_at >= ? FROM refresh_tokens WHERE token = ? AND used_at IS NOT NULL AND expires_at > ?`,
+		sqliteTimestamp(now.Add(-refreshReuseLeeway)), oldHash, now).Scan(&userID, &familyID, &recentlyUsed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if recentlyUsed {
+		return 0, ErrNotFound
+	}
+
+	if _, err := tx.Exec(`DELETE FROM refresh_tokens WHERE family_id = ?`, familyID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return userID, ErrRefreshTokenReused
 }
 
 func (r *userRepo) DeleteUserRefreshTokens(userID int) error {
 	_, err := r.stmtDeleteUserRefreshTokens.Exec(userID)
 	return err
-}
-
-func (r *userRepo) DeleteRefreshTokenWithAccountCheck(token string) (int, error) {
-	var userID int
-	err := r.stmtDeleteRefreshTokenWithAccountCheck.QueryRow(hashRefreshToken(token), time.Now().UTC()).Scan(&userID)
-	return userID, err
 }
 
 func (r *userRepo) CleanupExpiredRefreshTokens() error {
@@ -341,7 +382,21 @@ func (r *userRepo) GetRoleAndIDByUsername(username string) (string, int, error) 
 	return roleName, roleID, err
 }
 
+const refreshReuseLeeway = 10 * time.Second
+
 func hashRefreshToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+func newTokenFamilyID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate token family id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func sqliteTimestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05.000")
 }
