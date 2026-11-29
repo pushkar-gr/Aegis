@@ -43,29 +43,38 @@ type UserRepository interface {
 }
 
 type userRepo struct {
-	db                          *sql.DB
-	stmtGetCredentials          *sql.Stmt
-	stmtGetIDAndRole            *sql.Stmt
-	stmtUpdatePassword          *sql.Stmt
-	stmtGetPasswordHash         *sql.Stmt
-	stmtGetAll                  *sql.Stmt
-	stmtCreate                  *sql.Stmt
-	stmtDelete                  *sql.Stmt
-	stmtGetRoleNameByUserID     *sql.Stmt
-	stmtGetRoleNameByUsername   *sql.Stmt
-	stmtGetRoleNameByRoleId     *sql.Stmt
-	stmtUpdateRole              *sql.Stmt
-	stmtResetPassword           *sql.Stmt
-	stmtGetExtraServices        *sql.Stmt
-	stmtAddExtraService         *sql.Stmt
-	stmtRemoveExtraService      *sql.Stmt
-	stmtCreateRefreshToken      *sql.Stmt
-	stmtDeleteUserRefreshTokens *sql.Stmt
-	stmtGetByProviderAndID      *sql.Stmt
-	stmtGetFullInfoByID         *sql.Stmt
-	stmtGetIDByUsername         *sql.Stmt
-	stmtGetProvider             *sql.Stmt
-	stmtGetRoleAndID            *sql.Stmt
+	db                              *sql.DB
+	stmtGetCredentials              *sql.Stmt
+	stmtGetIDAndRole                *sql.Stmt
+	stmtUpdatePassword              *sql.Stmt
+	stmtGetPasswordHash             *sql.Stmt
+	stmtGetAll                      *sql.Stmt
+	stmtCreate                      *sql.Stmt
+	stmtDelete                      *sql.Stmt
+	stmtGetRoleNameByUserID         *sql.Stmt
+	stmtGetRoleNameByUsername       *sql.Stmt
+	stmtGetRoleNameByRoleId         *sql.Stmt
+	stmtUpdateRole                  *sql.Stmt
+	stmtResetPassword               *sql.Stmt
+	stmtGetExtraServices            *sql.Stmt
+	stmtAddExtraService             *sql.Stmt
+	stmtRemoveExtraService          *sql.Stmt
+	stmtCreateRefreshToken          *sql.Stmt
+	stmtDeleteUserRefreshTokens     *sql.Stmt
+	stmtCleanupExpiredRefreshTokens *sql.Stmt
+	stmtConsumeRefreshToken         *sql.Stmt
+	stmtGetRefreshTokenOwner        *sql.Stmt
+	stmtInsertRotatedRefreshToken   *sql.Stmt
+	stmtFindUsedRefreshToken        *sql.Stmt
+	stmtDeleteRefreshTokenFamily    *sql.Stmt
+	stmtExists                      *sql.Stmt
+	stmtCreateOIDCUser              *sql.Stmt
+	stmtUpdateEmail                 *sql.Stmt
+	stmtGetByProviderAndID          *sql.Stmt
+	stmtGetFullInfoByID             *sql.Stmt
+	stmtGetIDByUsername             *sql.Stmt
+	stmtGetProvider                 *sql.Stmt
+	stmtGetRoleAndID                *sql.Stmt
 }
 
 // NewUserRepository prepares all statements and returns a UserRepository.
@@ -74,28 +83,37 @@ func NewUserRepository(db *sql.DB) (UserRepository, error) {
 	var err error
 
 	queries := map[**sql.Stmt]string{
-		&r.stmtGetCredentials:          "SELECT COALESCE(password, ''), is_active FROM users WHERE username = ?",
-		&r.stmtGetIDAndRole:            "SELECT id, role_id FROM users WHERE username = ?",
-		&r.stmtUpdatePassword:          "UPDATE users SET password = ? WHERE username = ?",
-		&r.stmtGetPasswordHash:         "SELECT COALESCE(password, '') FROM users WHERE username = ?",
-		&r.stmtGetAll:                  "SELECT id, username, role_id, is_active FROM users",
-		&r.stmtCreate:                  "INSERT INTO users (username, password, role_id) VALUES (?, ?, ?)",
-		&r.stmtDelete:                  "DELETE FROM users WHERE id = ?",
-		&r.stmtGetRoleNameByUserID:     "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
-		&r.stmtGetRoleNameByUsername:   "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
-		&r.stmtGetRoleNameByRoleId:     "SELECT name FROM roles WHERE id = ?",
-		&r.stmtUpdateRole:              "UPDATE users SET role_id = ? WHERE id = ?",
-		&r.stmtResetPassword:           "UPDATE users SET password = ? WHERE id = ?",
-		&r.stmtGetExtraServices:        "SELECT s.id, s.name, s.hostname, s.ip, s.port, s.description, s.created_at FROM services s JOIN user_extra_services ues ON s.id = ues.service_id WHERE ues.user_id = ?",
-		&r.stmtAddExtraService:         "INSERT OR IGNORE INTO user_extra_services (user_id, service_id) VALUES (?, ?)",
-		&r.stmtRemoveExtraService:      "DELETE FROM user_extra_services WHERE user_id = ? AND service_id = ?",
-		&r.stmtCreateRefreshToken:      "INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)",
-		&r.stmtDeleteUserRefreshTokens: "DELETE FROM refresh_tokens WHERE user_id = ?",
-		&r.stmtGetByProviderAndID:      "SELECT id, username, role_id, is_active, provider, provider_id FROM users WHERE provider = ? AND provider_id = ?",
-		&r.stmtGetFullInfoByID:         "SELECT u.username, r.name, r.id, u.is_active, COALESCE(u.provider, 'local') FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
-		&r.stmtGetIDByUsername:         "SELECT id FROM users WHERE username = ?",
-		&r.stmtGetProvider:             "SELECT COALESCE(provider, 'local') FROM users WHERE username = ?",
-		&r.stmtGetRoleAndID:            "SELECT r.name, r.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
+		&r.stmtGetCredentials:              "SELECT COALESCE(password, ''), is_active FROM users WHERE username = ?",
+		&r.stmtGetIDAndRole:                "SELECT id, role_id FROM users WHERE username = ?",
+		&r.stmtUpdatePassword:              "UPDATE users SET password = ? WHERE username = ?",
+		&r.stmtGetPasswordHash:             "SELECT COALESCE(password, '') FROM users WHERE username = ?",
+		&r.stmtGetAll:                      "SELECT id, username, role_id, is_active FROM users",
+		&r.stmtCreate:                      "INSERT INTO users (username, password, role_id) VALUES (?, ?, ?)",
+		&r.stmtDelete:                      "DELETE FROM users WHERE id = ?",
+		&r.stmtGetRoleNameByUserID:         "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
+		&r.stmtGetRoleNameByUsername:       "SELECT r.name FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
+		&r.stmtGetRoleNameByRoleId:         "SELECT name FROM roles WHERE id = ?",
+		&r.stmtUpdateRole:                  "UPDATE users SET role_id = ? WHERE id = ?",
+		&r.stmtResetPassword:               "UPDATE users SET password = ? WHERE id = ?",
+		&r.stmtGetExtraServices:            "SELECT s.id, s.name, s.hostname, s.ip, s.port, s.description, s.created_at FROM services s JOIN user_extra_services ues ON s.id = ues.service_id WHERE ues.user_id = ?",
+		&r.stmtAddExtraService:             "INSERT OR IGNORE INTO user_extra_services (user_id, service_id) VALUES (?, ?)",
+		&r.stmtRemoveExtraService:          "DELETE FROM user_extra_services WHERE user_id = ? AND service_id = ?",
+		&r.stmtCreateRefreshToken:          "INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)",
+		&r.stmtDeleteUserRefreshTokens:     "DELETE FROM refresh_tokens WHERE user_id = ?",
+		&r.stmtCleanupExpiredRefreshTokens: "DELETE FROM refresh_tokens WHERE expires_at <= ?",
+		&r.stmtConsumeRefreshToken:         `UPDATE refresh_tokens SET used_at = ? WHERE token = ? AND used_at IS NULL AND expires_at > ? AND user_id IN (SELECT id FROM users WHERE is_active = true)`,
+		&r.stmtGetRefreshTokenOwner:        "SELECT user_id, family_id FROM refresh_tokens WHERE token = ?",
+		&r.stmtInsertRotatedRefreshToken:   "INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)",
+		&r.stmtFindUsedRefreshToken:        "SELECT user_id, family_id, used_at >= ? FROM refresh_tokens WHERE token = ? AND used_at IS NOT NULL AND expires_at > ?",
+		&r.stmtDeleteRefreshTokenFamily:    "DELETE FROM refresh_tokens WHERE family_id = ?",
+		&r.stmtExists:                      "SELECT 1 FROM users WHERE id = ?",
+		&r.stmtCreateOIDCUser:              "INSERT INTO users (username, password, role_id, is_active, provider, provider_id, email) VALUES (?, NULL, ?, 1, ?, ?, ?)",
+		&r.stmtUpdateEmail:                 "UPDATE users SET email = ? WHERE id = ?",
+		&r.stmtGetByProviderAndID:          "SELECT id, username, role_id, is_active, provider, provider_id FROM users WHERE provider = ? AND provider_id = ?",
+		&r.stmtGetFullInfoByID:             "SELECT u.username, r.name, r.id, u.is_active, COALESCE(u.provider, 'local') FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
+		&r.stmtGetIDByUsername:             "SELECT id FROM users WHERE username = ?",
+		&r.stmtGetProvider:                 "SELECT COALESCE(provider, 'local') FROM users WHERE username = ?",
+		&r.stmtGetRoleAndID:                "SELECT r.name, r.id FROM users u INNER JOIN roles r ON u.role_id = r.id WHERE u.username = ?",
 	}
 
 	for stmt, query := range queries {
@@ -169,7 +187,7 @@ func (r *userRepo) Delete(id int) (int64, error) {
 
 func (r *userRepo) Exists(id int) (bool, error) {
 	var exists int
-	err := r.db.QueryRow("SELECT 1 FROM users WHERE id = ?", id).Scan(&exists)
+	err := r.stmtExists.QueryRow(id).Scan(&exists)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -261,10 +279,7 @@ func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt ti
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.Exec(
-		`UPDATE refresh_tokens SET used_at = ? WHERE token = ? AND used_at IS NULL AND expires_at > ?
-		   AND user_id IN (SELECT id FROM users WHERE is_active = true)`,
-		sqliteTimestamp(now), oldHash, now)
+	res, err := tx.Stmt(r.stmtConsumeRefreshToken).Exec(sqliteTimestamp(now), oldHash, now)
 	if err != nil {
 		return 0, err
 	}
@@ -278,11 +293,10 @@ func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt ti
 		familyID string
 	)
 	if consumed == 1 {
-		if err := tx.QueryRow(`SELECT user_id, family_id FROM refresh_tokens WHERE token = ?`, oldHash).Scan(&userID, &familyID); err != nil {
+		if err := tx.Stmt(r.stmtGetRefreshTokenOwner).QueryRow(oldHash).Scan(&userID, &familyID); err != nil {
 			return 0, err
 		}
-		if _, err := tx.Exec(
-			`INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)`,
+		if _, err := tx.Stmt(r.stmtInsertRotatedRefreshToken).Exec(
 			newHash, userID, familyID, newExpiresAt.UTC()); err != nil {
 			return 0, err
 		}
@@ -290,8 +304,7 @@ func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt ti
 	}
 
 	var recentlyUsed bool
-	err = tx.QueryRow(
-		`SELECT user_id, family_id, used_at >= ? FROM refresh_tokens WHERE token = ? AND used_at IS NOT NULL AND expires_at > ?`,
+	err = tx.Stmt(r.stmtFindUsedRefreshToken).QueryRow(
 		sqliteTimestamp(now.Add(-refreshReuseLeeway)), oldHash, now).Scan(&userID, &familyID, &recentlyUsed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -303,7 +316,7 @@ func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt ti
 		return 0, ErrNotFound
 	}
 
-	if _, err := tx.Exec(`DELETE FROM refresh_tokens WHERE family_id = ?`, familyID); err != nil {
+	if _, err := tx.Stmt(r.stmtDeleteRefreshTokenFamily).Exec(familyID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -318,7 +331,7 @@ func (r *userRepo) DeleteUserRefreshTokens(userID int) error {
 }
 
 func (r *userRepo) CleanupExpiredRefreshTokens() error {
-	_, err := r.db.Exec("DELETE FROM refresh_tokens WHERE expires_at <= ?", time.Now().UTC())
+	_, err := r.stmtCleanupExpiredRefreshTokens.Exec(time.Now().UTC())
 	return err
 }
 
@@ -333,8 +346,7 @@ func (r *userRepo) GetByProviderAndID(provider, providerID string) (*models.User
 }
 
 func (r *userRepo) CreateOIDCUser(username, provider, providerID, email string, roleID int) (*models.User, error) {
-	res, err := r.db.Exec(
-		"INSERT INTO users (username, password, role_id, is_active, provider, provider_id, email) VALUES (?, NULL, ?, 1, ?, ?, ?)",
+	res, err := r.stmtCreateOIDCUser.Exec(
 		username, roleID, provider, providerID, email)
 	if err != nil {
 		return nil, translateWriteError(err)
@@ -351,7 +363,7 @@ func (r *userRepo) CreateOIDCUser(username, provider, providerID, email string, 
 }
 
 func (r *userRepo) UpdateEmail(id int, email string) error {
-	_, err := r.db.Exec("UPDATE users SET email = ? WHERE id = ?", email, id)
+	_, err := r.stmtUpdateEmail.Exec(email, id)
 	return err
 }
 
