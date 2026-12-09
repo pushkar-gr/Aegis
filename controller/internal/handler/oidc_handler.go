@@ -8,6 +8,7 @@ import (
 	"Aegis/controller/internal/utils"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,7 @@ func (h *OIDCHandler) Login(c *gin.Context) {
 
 	state := h.generateState()
 	h.storeState(state, providerName)
+	setOIDCStateCookie(c.Writer, state)
 
 	authURL := provider.Config.AuthCodeURL(state)
 	c.Redirect(http.StatusTemporaryRedirect, authURL)
@@ -92,7 +94,7 @@ func (h *OIDCHandler) storeState(state, providerName string) {
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
 
-	h.states[state] = stateEntry{provider: providerName, expiry: time.Now().Add(10 * time.Minute)}
+	h.states[state] = stateEntry{provider: providerName, expiry: time.Now().Add(oidcStateTTL)}
 	h.cleanExpiredStates()
 }
 
@@ -119,6 +121,14 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "State parameter missing"})
 		return
 	}
+
+	cookieState, cookieErr := c.Cookie(oidcStateCookie)
+	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) != 1 {
+		log.Printf("[oidc] callback rejected: state does not match the browser that started the login")
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or expired state"})
+		return
+	}
+	clearOIDCStateCookie(c.Writer)
 
 	entry, ok := h.consumeState(state)
 	if !ok || time.Now().After(entry.expiry) {
