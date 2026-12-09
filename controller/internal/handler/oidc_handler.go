@@ -198,15 +198,7 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "token",
-		Value:    tokenString,
-		Expires:  expiresAt,
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/",
-		SameSite: http.SameSiteStrictMode,
-	})
+	setAccessCookie(c.Writer, tokenString, expiresAt)
 
 	refreshToken, err := utils.GenerateSecureToken(32)
 	if err != nil {
@@ -216,15 +208,7 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		if err := h.userRepo.CreateRefreshToken(refreshToken, user.Id, refreshExpiry); err != nil {
 			log.Printf("[oidc] failed to store refresh token: %v", err)
 		} else {
-			http.SetCookie(c.Writer, &http.Cookie{
-				Name:     "refresh_token",
-				Value:    refreshToken,
-				Expires:  refreshExpiry,
-				HttpOnly: true,
-				Secure:   true,
-				Path:     "/api/auth/refresh",
-				SameSite: http.SameSiteStrictMode,
-			})
+			setRefreshCookie(c.Writer, refreshToken, refreshExpiry)
 		}
 	}
 

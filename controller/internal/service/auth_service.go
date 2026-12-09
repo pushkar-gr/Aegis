@@ -64,7 +64,7 @@ func mustDummyHash() string {
 // AuthService handles authentication and token lifecycle.
 type AuthService interface {
 	Login(username, password string) (*LoginResult, error)
-	Logout(username string) error
+	Logout(refreshToken string) error
 	UpdatePassword(username, oldPassword, newPassword string) error
 	GetCurrentUser(username string) (*CurrentUserInfo, error)
 	RefreshToken(token string) (*TokenResult, error)
@@ -154,15 +154,11 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 	}, nil
 }
 
-func (s *authService) Logout(username string) error {
-	userID, err := s.userRepo.GetIDByUsername(username)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil
-		}
-		return fmt.Errorf("failed to look up user: %w", err)
+func (s *authService) Logout(refreshToken string) error {
+	if err := s.userRepo.RevokeRefreshTokenFamily(refreshToken); err != nil {
+		return fmt.Errorf("failed to revoke refresh token: %w", err)
 	}
-	return s.userRepo.DeleteUserRefreshTokens(userID)
+	return nil
 }
 
 func (s *authService) UpdatePassword(username, oldPassword, newPassword string) error {
@@ -202,6 +198,14 @@ func (s *authService) UpdatePassword(username, oldPassword, newPassword string) 
 	}
 	if rows == 0 {
 		return ErrUserNotFound
+	}
+
+	userID, err := s.userRepo.GetIDByUsername(username)
+	if err != nil {
+		return fmt.Errorf("password updated but sessions could not be revoked: %w", err)
+	}
+	if err := s.userRepo.DeleteUserRefreshTokens(userID); err != nil {
+		return fmt.Errorf("password updated but sessions could not be revoked: %w", err)
 	}
 	return nil
 }

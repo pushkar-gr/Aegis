@@ -50,7 +50,7 @@ The system implements a hierarchical Role-Based Access Control (RBAC) model.
 #### Logout
 
 - **Endpoint**: `POST /api/auth/logout`
-- **Description**: Invalidates the current session cookie (clears `token` cookie).
+- **Description**: Ends the current session: revokes the refresh-token family named by the `refresh_token` cookie (no valid access token is needed) and clears both cookies. Other sessions of the same user stay logged in. The `refresh_token` cookie is scoped to `Path=/api/auth`.
 - **Response**: `200 OK`
 
 #### Refresh Token
@@ -62,7 +62,7 @@ The system implements a hierarchical Role-Based Access Control (RBAC) model.
 #### Update Password
 
 - **Endpoint**: `POST /api/auth/password`
-- **Description**: Updates the current user's password.
+- **Description**: Updates the current user's password. All of the user's sessions are revoked, so they must log in again once the access token expires.
 - **Request Body**:
   ```json
   {
@@ -268,7 +268,7 @@ _Note: Admins cannot modify, delete, or assign services to Root users._
 #### Update User Role
 
 - **Endpoint**: `PUT /api/users/{id}/role`
-- **Description**: Changes a user's assigned role.
+- **Description**: Changes a user's assigned role. All of the user's sessions are revoked so that they log in again under the new role.
 - **Request Body**:
   ```json
   { "role_id": 2 }
@@ -278,7 +278,7 @@ _Note: Admins cannot modify, delete, or assign services to Root users._
 #### Reset User Password
 
 - **Endpoint**: `POST /api/users/{id}/reset-password`
-- **Description**: Administratively resets a user's password.
+- **Description**: Administratively resets a user's password. All of the user's sessions are revoked.
 - **Request Body**:
   ```json
   { "password": "NewSecretPassword123!" }

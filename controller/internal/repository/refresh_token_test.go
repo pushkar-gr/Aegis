@@ -230,3 +230,38 @@ func TestRotateRefreshTokenConcurrentUseOnlyOneWins(t *testing.T) {
 		t.Errorf("expected the used token plus one successor, found %d rows", n)
 	}
 }
+
+func TestRevokeRefreshTokenFamilyEndsOnlyThatSession(t *testing.T) {
+	repo, db := newTokenTestRepo(t)
+
+	mustCreateToken(t, repo, "phone-1", 1)
+	mustRotate(t, repo, "phone-1", "phone-2")
+	mustCreateToken(t, repo, "laptop-1", 1)
+	mustCreateToken(t, repo, "other-1", 2)
+
+	if err := repo.RevokeRefreshTokenFamily("phone-1"); err != nil {
+		t.Fatalf("RevokeRefreshTokenFamily: %v", err)
+	}
+	for _, tok := range []string{"phone-1", "phone-2"} {
+		if n := tokenRows(t, db, tok); n != 0 {
+			t.Errorf("%s must be revoked", tok)
+		}
+	}
+	for _, tok := range []string{"laptop-1", "other-1"} {
+		if n := tokenRows(t, db, tok); n != 1 {
+			t.Errorf("%s belongs to another session and must survive", tok)
+		}
+	}
+}
+
+func TestRevokeRefreshTokenFamilyUnknownTokenIsNoop(t *testing.T) {
+	repo, db := newTokenTestRepo(t)
+	mustCreateToken(t, repo, "keep", 1)
+
+	if err := repo.RevokeRefreshTokenFamily("never-issued"); err != nil {
+		t.Fatalf("an unknown token must not be an error: %v", err)
+	}
+	if n := tokenRows(t, db, "keep"); n != 1 {
+		t.Error("an unknown token must not revoke anything")
+	}
+}

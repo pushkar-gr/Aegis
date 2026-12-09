@@ -53,7 +53,7 @@ func postRefresh(r *gin.Engine, token string) *httptest.ResponseRecorder {
 
 func refreshCookieValue(w *httptest.ResponseRecorder) string {
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "refresh_token" {
+		if c.Name == "refresh_token" && c.Value != "" {
 			return c.Value
 		}
 	}

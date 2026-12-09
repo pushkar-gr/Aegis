@@ -148,6 +148,9 @@ func (s *userService) UpdateRole(id, roleID int, requesterUsername string) error
 	if rows == 0 {
 		return ErrUserNotFound
 	}
+	if err := s.userRepo.DeleteUserRefreshTokens(id); err != nil {
+		return fmt.Errorf("role updated but sessions could not be revoked: %w", err)
+	}
 	return nil
 }
 
@@ -170,6 +173,9 @@ func (s *userService) ResetPassword(id int, newPassword, requesterUsername strin
 	}
 	if rows == 0 {
 		return ErrUserNotFound
+	}
+	if err := s.userRepo.DeleteUserRefreshTokens(id); err != nil {
+		return fmt.Errorf("password reset but sessions could not be revoked: %w", err)
 	}
 	return nil
 }

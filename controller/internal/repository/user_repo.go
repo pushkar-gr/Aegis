@@ -32,6 +32,7 @@ type UserRepository interface {
 	CreateRefreshToken(token string, userID int, expiresAt time.Time) error
 	RotateRefreshToken(oldToken, newToken string, newExpiresAt time.Time) (userID int, err error)
 	DeleteUserRefreshTokens(userID int) error
+	RevokeRefreshTokenFamily(token string) error
 	CleanupExpiredRefreshTokens() error
 	GetByProviderAndID(provider, providerID string) (*models.User, error)
 	CreateOIDCUser(username, provider, providerID, email string, roleID int) (*models.User, error)
@@ -67,6 +68,7 @@ type userRepo struct {
 	stmtInsertRotatedRefreshToken   *sql.Stmt
 	stmtFindUsedRefreshToken        *sql.Stmt
 	stmtDeleteRefreshTokenFamily    *sql.Stmt
+	stmtRevokeRefreshTokenFamily    *sql.Stmt
 	stmtExists                      *sql.Stmt
 	stmtCreateOIDCUser              *sql.Stmt
 	stmtUpdateEmail                 *sql.Stmt
@@ -106,6 +108,7 @@ func NewUserRepository(db *sql.DB) (UserRepository, error) {
 		&r.stmtInsertRotatedRefreshToken:   "INSERT INTO refresh_tokens (token, user_id, family_id, expires_at) VALUES (?, ?, ?, ?)",
 		&r.stmtFindUsedRefreshToken:        "SELECT user_id, family_id, used_at >= ? FROM refresh_tokens WHERE token = ? AND used_at IS NOT NULL AND expires_at > ?",
 		&r.stmtDeleteRefreshTokenFamily:    "DELETE FROM refresh_tokens WHERE family_id = ?",
+		&r.stmtRevokeRefreshTokenFamily:    "DELETE FROM refresh_tokens WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token = ?)",
 		&r.stmtExists:                      "SELECT 1 FROM users WHERE id = ?",
 		&r.stmtCreateOIDCUser:              "INSERT INTO users (username, password, role_id, is_active, provider, provider_id, email) VALUES (?, NULL, ?, 1, ?, ?, ?)",
 		&r.stmtUpdateEmail:                 "UPDATE users SET email = ? WHERE id = ?",
@@ -327,6 +330,11 @@ func (r *userRepo) RotateRefreshToken(oldToken, newToken string, newExpiresAt ti
 
 func (r *userRepo) DeleteUserRefreshTokens(userID int) error {
 	_, err := r.stmtDeleteUserRefreshTokens.Exec(userID)
+	return err
+}
+
+func (r *userRepo) RevokeRefreshTokenFamily(token string) error {
+	_, err := r.stmtRevokeRefreshTokenFamily.Exec(hashRefreshToken(token))
 	return err
 }
 

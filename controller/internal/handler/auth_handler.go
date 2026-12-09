@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -52,57 +51,27 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "token",
-		Value:    result.TokenString,
-		Expires:  result.ExpiresAt,
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/",
-		SameSite: http.SameSiteStrictMode,
-	})
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    result.RefreshToken,
-		Expires:  result.RefreshExpiry,
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/api/auth/refresh",
-		SameSite: http.SameSiteStrictMode,
-	})
+	setAccessCookie(c.Writer, result.TokenString, result.ExpiresAt)
+	setRefreshCookie(c.Writer, result.RefreshToken, result.RefreshExpiry)
 
 	log.Printf("[auth] login successful for user '%s'", req.Username)
 	c.JSON(http.StatusOK, gin.H{"message": "Logged in successfully", "role": result.RoleName})
 }
 
-// Logout clears auth cookies and deletes refresh tokens.
+// Logout revokes the session identified by the refresh cookie and clears the auth cookies.
 func (h *AuthHandler) Logout(c *gin.Context) {
-	username, _ := c.Get(middleware.UsernameKey)
-	if u, ok := username.(string); ok && u != "" {
-		if err := h.authSvc.Logout(u); err != nil {
-			log.Printf("[auth] failed to delete refresh tokens for user '%s': %v", u, err)
+	var logoutErr error
+	if token, err := c.Cookie("refresh_token"); err == nil && token != "" {
+		if logoutErr = h.authSvc.Logout(token); logoutErr != nil {
+			log.Printf("[auth] logout: %v", logoutErr)
 		}
-		log.Printf("[auth] user '%s' logged out", u)
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "token",
-		Value:    "",
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/",
-		SameSite: http.SameSiteStrictMode,
-	})
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    "",
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/api/auth/refresh",
-		SameSite: http.SameSiteStrictMode,
-	})
+	clearAuthCookies(c.Writer)
+	if logoutErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		return
+	}
 	c.String(http.StatusOK, "Logged out successfully")
 }
 
@@ -183,24 +152,8 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "token",
-		Value:    result.TokenString,
-		Expires:  result.ExpiresAt,
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/",
-		SameSite: http.SameSiteStrictMode,
-	})
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     "refresh_token",
-		Value:    result.RefreshToken,
-		Expires:  result.RefreshExpiry,
-		HttpOnly: true,
-		Secure:   true,
-		Path:     "/api/auth/refresh",
-		SameSite: http.SameSiteStrictMode,
-	})
+	setAccessCookie(c.Writer, result.TokenString, result.ExpiresAt)
+	setRefreshCookie(c.Writer, result.RefreshToken, result.RefreshExpiry)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Token refreshed successfully", "role": result.RoleName})
 }
