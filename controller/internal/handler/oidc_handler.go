@@ -18,12 +18,16 @@ import (
 	"sync"
 	"time"
 
+	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/oauth2"
 )
 
 type stateEntry struct {
 	provider string
+	verifier string
+	nonce    string
 	expiry   time.Time
 }
 
@@ -83,18 +87,29 @@ func (h *OIDCHandler) Login(c *gin.Context) {
 	}
 
 	state := h.generateState()
-	h.storeState(state, providerName)
+
+	verifier := oauth2.GenerateVerifier()
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+
+	var nonce string
+	if provider.Verifier != nil {
+		nonce = h.generateState()
+		opts = append(opts, gooidc.Nonce(nonce))
+	}
+
+	h.storeState(state, stateEntry{provider: providerName, verifier: verifier, nonce: nonce})
 	setOIDCStateCookie(c.Writer, state)
 
-	authURL := provider.Config.AuthCodeURL(state)
+	authURL := provider.Config.AuthCodeURL(state, opts...)
 	c.Redirect(http.StatusTemporaryRedirect, authURL)
 }
 
-func (h *OIDCHandler) storeState(state, providerName string) {
+func (h *OIDCHandler) storeState(state string, entry stateEntry) {
 	h.stateMu.Lock()
 	defer h.stateMu.Unlock()
 
-	h.states[state] = stateEntry{provider: providerName, expiry: time.Now().Add(oidcStateTTL)}
+	entry.expiry = time.Now().Add(oidcStateTTL)
+	h.states[state] = entry
 	h.cleanExpiredStates()
 }
 
@@ -150,7 +165,7 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 	}
 	providerName := entry.provider
 
-	userInfo, err := h.exchangeCodeForUserInfo(c.Request.Context(), provider, code)
+	userInfo, err := h.exchangeCodeForUserInfo(c.Request.Context(), provider, code, entry.verifier, entry.nonce)
 	if err != nil {
 		log.Printf("[oidc] failed to exchange code with %s: %v", providerName, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication failed"})
@@ -237,8 +252,8 @@ type oidcUserInfo struct {
 
 // exchangeCodeForUserInfo exchanges an OAuth2 authorization code for user information.
 // It supports both standard OIDC providers (via ID token verification) and GitHub OAuth2.
-func (h *OIDCHandler) exchangeCodeForUserInfo(ctx context.Context, provider *oidcPkg.Provider, code string) (*oidcUserInfo, error) {
-	oauth2Token, err := provider.Config.Exchange(ctx, code)
+func (h *OIDCHandler) exchangeCodeForUserInfo(ctx context.Context, provider *oidcPkg.Provider, code, verifier, nonce string) (*oidcUserInfo, error) {
+	oauth2Token, err := provider.Config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, fmt.Errorf("failed to exchange token: %w", err)
 	}
@@ -253,6 +268,9 @@ func (h *OIDCHandler) exchangeCodeForUserInfo(ctx context.Context, provider *oid
 		idToken, err := provider.Verifier.Verify(ctx, rawIDToken)
 		if err != nil {
 			return nil, fmt.Errorf("failed to verify ID token: %w", err)
+		}
+		if nonce == "" || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(nonce)) != 1 {
+			return nil, fmt.Errorf("ID token nonce does not match the login request")
 		}
 		var claims struct {
 			Email         string `json:"email"`

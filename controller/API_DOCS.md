@@ -105,14 +105,14 @@ The system implements a hierarchical Role-Based Access Control (RBAC) model.
 
 - **Endpoint**: `GET /api/auth/oidc/login?provider={name}`
 - **Description**: Redirects the browser to the provider's authorization URL.
-  Also sets a short-lived (10 min) `oidc_state` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/api/auth/oidc`) holding the `state`, which binds the login to this browser.
+  The authorization request carries a PKCE `S256` challenge (all providers) and, for OpenID Connect providers, a `nonce`; the matching verifier and nonce are kept server-side. The response also sets a short-lived (10 min) `oidc_state` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/api/auth/oidc`) holding the `state`, which binds the login to this browser.
 - **Response**: `307 Temporary Redirect`
 
 #### OIDC Callback
 
 - **Endpoint**: `GET /api/auth/oidc/callback?state={state}&code={code}`
 - **Description**: Handles the authorization code returned by the provider, creates or updates the local user, and sets a session cookie.
-  The `state` query parameter must equal the `oidc_state` cookie set by the login request, otherwise the callback is rejected with `400` (this stops login CSRF). The cookie is cleared once used.
+  The `state` query parameter must equal the `oidc_state` cookie set by the login request, otherwise the callback is rejected with `400` (this stops login CSRF). The cookie is cleared once used. The code is redeemed together with the PKCE verifier, and for OpenID Connect providers the ID token's `nonce` must equal the one sent at login, otherwise the login fails with `401`.
 - **Response**: `307 Temporary Redirect` to `/static/pages/dashboard.html` (sets `token` and `refresh_token` cookies)
 
 ---
