@@ -75,12 +75,19 @@ func callback(r *gin.Engine, query string, cookie *http.Cookie) *httptest.Respon
 	return w
 }
 
-func TestOIDCLoginSetsStateCookieBoundToTheState(t *testing.T) {
-	r, _ := newOIDCStateRouter(t)
+func TestOIDCLoginSetsEncryptedStateCookie(t *testing.T) {
+	r, h := newOIDCStateRouter(t)
 	state, c := startLogin(t, r)
 
-	if c.Value != state {
-		t.Error("the cookie must carry the same state that is sent to the provider")
+	if c.Value == "" || c.Value == state || strings.Contains(c.Value, state) {
+		t.Error("the cookie must be an opaque sealed blob, not the plain state")
+	}
+	flow, err := openOIDCFlow(h.stateKey, c.Value, time.Now())
+	if err != nil {
+		t.Fatalf("the cookie must open with the handler's key: %v", err)
+	}
+	if flow.State != state || flow.Provider != "github" || flow.Verifier == "" {
+		t.Errorf("the sealed flow must carry the state, provider and PKCE verifier, got %+v", flow)
 	}
 	if !c.HttpOnly || !c.Secure {
 		t.Error("the state cookie must be HttpOnly and Secure")
@@ -98,13 +105,32 @@ func TestOIDCLoginSetsStateCookieBoundToTheState(t *testing.T) {
 
 func TestOIDCCallbackRejectsStateWithoutMatchingCookie(t *testing.T) {
 	r, h := newOIDCStateRouter(t)
-	attackerState, _ := startLogin(t, r)
+	attackerState, attackerCookie := startLogin(t, r)
+	_, victimsOwnCookie := startLogin(t, r)
+
+	expired, err := sealOIDCFlow(h.stateKey, oidcFlow{State: attackerState, Provider: "github", Expires: time.Now().Add(-time.Minute).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := []byte(attackerCookie.Value)
+	if tampered[len(tampered)-1] == 'A' {
+		tampered[len(tampered)-1] = 'B'
+	} else {
+		tampered[len(tampered)-1] = 'A'
+	}
+	otherKey, err := sealOIDCFlow([]byte("0123456789abcdef0123456789abcdef"), oidcFlow{State: attackerState, Provider: "github", Expires: time.Now().Add(time.Minute).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	cases := map[string]*http.Cookie{
-		"no cookie at all":                 nil,
-		"cookie from a different login":    {Name: oidcStateCookie, Value: "some-other-state"},
-		"empty cookie":                     {Name: oidcStateCookie, Value: ""},
-		"cookie that only shares a prefix": {Name: oidcStateCookie, Value: attackerState[:10]},
+		"no cookie at all":              nil,
+		"cookie from a different login": victimsOwnCookie,
+		"empty cookie":                  {Name: oidcStateCookie, Value: ""},
+		"garbage cookie":                {Name: oidcStateCookie, Value: "not-a-sealed-blob"},
+		"tampered cookie":               {Name: oidcStateCookie, Value: string(tampered)},
+		"expired cookie":                {Name: oidcStateCookie, Value: expired},
+		"sealed with another key":       {Name: oidcStateCookie, Value: otherKey},
 	}
 	for name, ck := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -115,14 +141,10 @@ func TestOIDCCallbackRejectsStateWithoutMatchingCookie(t *testing.T) {
 			if findCookie(w, "token") != nil || findCookie(w, "refresh_token") != nil {
 				t.Error("no session cookie may be issued")
 			}
+			if findCookie(w, oidcStateCookie) != nil {
+				t.Error("a rejected callback must leave the victim's own state cookie alone")
+			}
 		})
-	}
-
-	h.stateMu.Lock()
-	_, stillThere := h.states[attackerState]
-	h.stateMu.Unlock()
-	if !stillThere {
-		t.Error("a rejected callback must not consume the stored state")
 	}
 }
 
@@ -138,9 +160,36 @@ func TestOIDCCallbackAcceptsMatchingCookieAndClearsIt(t *testing.T) {
 	if cleared == nil || cleared.Value != "" || cleared.MaxAge >= 0 {
 		t.Error("the state cookie must be cleared once it has been used")
 	}
+}
 
-	w = callback(r, "state="+url.QueryEscape(state)+"&code=x", c)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Invalid or expired state") {
-		t.Errorf("a state may only be used once, got %d: %s", w.Code, w.Body.String())
+func TestOIDCLoginCanFinishOnAnotherInstance(t *testing.T) {
+	first, _ := newOIDCStateRouter(t)
+	second, _ := newOIDCStateRouter(t)
+
+	state, c := startLogin(t, first)
+	w := callback(second, "state="+url.QueryEscape(state), c)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Code parameter missing") {
+		t.Fatalf("another instance must accept the login, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSealOpenOIDCFlowRoundTrip(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	in := oidcFlow{State: "s", Provider: "p", Verifier: "v", Nonce: "n", Expires: time.Now().Add(time.Minute).Unix()}
+
+	a, err := sealOIDCFlow(key, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := sealOIDCFlow(key, in)
+	if a == b {
+		t.Error("sealing must be randomized")
+	}
+	out, err := openOIDCFlow(key, a, time.Now())
+	if err != nil || out != in {
+		t.Fatalf("round trip failed: %+v %v", out, err)
+	}
+	if _, err := openOIDCFlow(key, a, time.Now().Add(2*time.Minute)); err == nil {
+		t.Error("an expired flow must be refused")
 	}
 }

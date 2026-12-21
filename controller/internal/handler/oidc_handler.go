@@ -5,7 +5,6 @@ import (
 	oidcPkg "Aegis/controller/internal/oidc"
 	"Aegis/controller/internal/repository"
 	"Aegis/controller/internal/service"
-	"Aegis/controller/internal/utils"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,21 +14,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/oauth2"
 )
-
-type stateEntry struct {
-	provider string
-	verifier string
-	nonce    string
-	expiry   time.Time
-}
 
 // OIDCHandler handles OIDC authentication endpoints.
 type OIDCHandler struct {
@@ -37,19 +27,21 @@ type OIDCHandler struct {
 	authSvc     service.AuthService
 	userRepo    repository.UserRepository
 	roleRepo    repository.RoleRepository
-	stateMu     sync.Mutex
-	states      map[string]stateEntry
+	stateKey    []byte
 }
 
 // NewOIDCHandler creates a new OIDCHandler.
 func NewOIDCHandler(oidcManager *oidcPkg.OIDCManager, authSvc service.AuthService, userRepo repository.UserRepository, roleRepo repository.RoleRepository) *OIDCHandler {
-	return &OIDCHandler{
+	h := &OIDCHandler{
 		oidcManager: oidcManager,
 		authSvc:     authSvc,
 		userRepo:    userRepo,
 		roleRepo:    roleRepo,
-		states:      make(map[string]stateEntry),
 	}
+	if authSvc != nil {
+		h.stateKey = authSvc.DeriveKey("oidc-flow")
+	}
+	return h
 }
 
 // ListProviders returns the list of enabled OIDC providers.
@@ -97,31 +89,19 @@ func (h *OIDCHandler) Login(c *gin.Context) {
 		opts = append(opts, gooidc.Nonce(nonce))
 	}
 
-	h.storeState(state, stateEntry{provider: providerName, verifier: verifier, nonce: nonce})
-	setOIDCStateCookie(c.Writer, state)
+	sealed, err := sealOIDCFlow(h.stateKey, oidcFlow{
+		State: state, Provider: providerName, Verifier: verifier, Nonce: nonce,
+		Expires: time.Now().Add(oidcStateTTL).Unix(),
+	})
+	if err != nil {
+		log.Printf("[oidc] failed to seal login state: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		return
+	}
+	setOIDCStateCookie(c.Writer, sealed)
 
 	authURL := provider.Config.AuthCodeURL(state, opts...)
 	c.Redirect(http.StatusTemporaryRedirect, authURL)
-}
-
-func (h *OIDCHandler) storeState(state string, entry stateEntry) {
-	h.stateMu.Lock()
-	defer h.stateMu.Unlock()
-
-	entry.expiry = time.Now().Add(oidcStateTTL)
-	h.states[state] = entry
-	h.cleanExpiredStates()
-}
-
-func (h *OIDCHandler) consumeState(state string) (stateEntry, bool) {
-	h.stateMu.Lock()
-	defer h.stateMu.Unlock()
-
-	entry, ok := h.states[state]
-	if ok {
-		delete(h.states, state)
-	}
-	return entry, ok
 }
 
 // Callback handles the OAuth2 callback after provider authentication.
@@ -137,19 +117,18 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	cookieState, cookieErr := c.Cookie(oidcStateCookie)
-	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) != 1 {
-		log.Printf("[oidc] callback rejected: state does not match the browser that started the login")
+	sealed, cookieErr := c.Cookie(oidcStateCookie)
+	var flow oidcFlow
+	if cookieErr == nil {
+		flow, cookieErr = openOIDCFlow(h.stateKey, sealed, time.Now())
+	}
+	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(flow.State), []byte(state)) != 1 {
+		log.Printf("[oidc] callback rejected: state does not match a login started by this browser")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or expired state"})
 		return
 	}
 	clearOIDCStateCookie(c.Writer)
-
-	entry, ok := h.consumeState(state)
-	if !ok || time.Now().After(entry.expiry) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or expired state"})
-		return
-	}
+	entry := flow
 
 	code := c.Query("code")
 	if code == "" {
@@ -157,15 +136,15 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	provider, err := h.oidcManager.GetProvider(entry.provider)
+	provider, err := h.oidcManager.GetProvider(entry.Provider)
 	if err != nil {
-		log.Printf("[oidc] callback failed: provider '%s' from state no longer configured", entry.provider)
+		log.Printf("[oidc] callback failed: provider '%s' from state no longer configured", entry.Provider)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid provider"})
 		return
 	}
-	providerName := entry.provider
+	providerName := entry.Provider
 
-	userInfo, err := h.exchangeCodeForUserInfo(c.Request.Context(), provider, code, entry.verifier, entry.nonce)
+	userInfo, err := h.exchangeCodeForUserInfo(c.Request.Context(), provider, code, entry.Verifier, entry.Nonce)
 	if err != nil {
 		log.Printf("[oidc] failed to exchange code with %s: %v", providerName, err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication failed"})
@@ -182,6 +161,12 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 
 	if roleName == "" || roleName == "none" {
 		log.Printf("[oidc] login denied for user '%s' via %s: no role mapping and no default role", userInfo.Email, providerName)
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied: no role assigned"})
+		return
+	}
+
+	if roleName == "root" {
+		log.Printf("[oidc] login denied for user '%s' via %s: the role mapping resolves to root, which SSO may not assign", userInfo.Email, providerName)
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied: no role assigned"})
 		return
 	}
@@ -203,39 +188,15 @@ func (h *OIDCHandler) Callback(c *gin.Context) {
 		return
 	}
 
-	expiresAt := time.Now().Add(time.Hour)
-	claims := &models.Claims{
-		Username: user.Username,
-		Role:     roleName,
-		RoleID:   user.RoleId,
-		Provider: providerName,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			Issuer:    "aegis-controller",
-			Subject:   user.Username,
-		},
-	}
-
-	tokenString, err := h.authSvc.GenerateAccessToken(claims)
+	session, err := h.authSvc.IssueSession(user.Id, user.Username, providerName)
 	if err != nil {
-		log.Printf("[oidc] token generation error for user '%s': %v", user.Username, err)
+		log.Printf("[oidc] failed to issue session for user '%s': %v", user.Username, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
 
-	setAccessCookie(c.Writer, tokenString, expiresAt)
-
-	refreshToken, err := utils.GenerateSecureToken(32)
-	if err != nil {
-		log.Printf("[oidc] failed to generate refresh token: %v", err)
-	} else {
-		refreshExpiry := time.Now().Add(7 * 24 * time.Hour)
-		if err := h.userRepo.CreateRefreshToken(refreshToken, user.Id, refreshExpiry); err != nil {
-			log.Printf("[oidc] failed to store refresh token: %v", err)
-		} else {
-			setRefreshCookie(c.Writer, refreshToken, refreshExpiry)
-		}
-	}
+	setAccessCookie(c.Writer, session.TokenString, session.ExpiresAt)
+	setRefreshCookie(c.Writer, session.RefreshToken, session.RefreshExpiry)
 
 	log.Printf("[oidc] login successful for user '%s' via %s", user.Username, providerName)
 	c.Redirect(http.StatusTemporaryRedirect, "/static/pages/dashboard.html")
@@ -338,6 +299,9 @@ func (h *OIDCHandler) getOrCreateOIDCUser(userInfo *oidcUserInfo, provider, role
 				log.Printf("[oidc] failed to update email for user %s: %v", user.Username, err)
 			}
 		}
+		if err := h.syncRole(user, roleName); err != nil {
+			return nil, err
+		}
 		log.Printf("[oidc] found existing user '%s' from provider '%s'", user.Username, provider)
 		return user, nil
 	}
@@ -372,20 +336,34 @@ func (h *OIDCHandler) getOrCreateOIDCUser(userInfo *oidcUserInfo, provider, role
 	return newUser, nil
 }
 
+// syncRole applies the identity provider's current role mapping to an existing SSO user.
+func (h *OIDCHandler) syncRole(user *models.User, roleName string) error {
+	currentRole, _, err := h.userRepo.GetRoleAndIDByUsername(user.Username)
+	if err != nil {
+		return fmt.Errorf("failed to read current role: %w", err)
+	}
+	if currentRole == "root" || currentRole == roleName {
+		return nil
+	}
+
+	roleID, err := h.roleRepo.GetIDByName(roleName)
+	if err != nil {
+		return fmt.Errorf("failed to get role ID for role '%s': %w", roleName, err)
+	}
+	if _, err := h.userRepo.UpdateRole(user.Id, roleID); err != nil {
+		return fmt.Errorf("failed to update role: %w", err)
+	}
+	if err := h.userRepo.DeleteUserRefreshTokens(user.Id); err != nil {
+		return fmt.Errorf("role updated but sessions could not be revoked: %w", err)
+	}
+	log.Printf("[oidc] role of user '%s' changed from '%s' to '%s' to follow the identity provider", user.Username, currentRole, roleName)
+	user.RoleId = roleID
+	return nil
+}
+
 // generateState creates a cryptographically random, URL-safe state token for CSRF protection.
 func (h *OIDCHandler) generateState() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return base64.URLEncoding.EncodeToString(b)
-}
-
-// cleanExpiredStates removes state tokens that have passed their expiry time.
-// Must be called with h.stateMu held.
-func (h *OIDCHandler) cleanExpiredStates() {
-	now := time.Now()
-	for state, entry := range h.states {
-		if now.After(entry.expiry) {
-			delete(h.states, state)
-		}
-	}
 }

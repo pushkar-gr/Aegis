@@ -2,6 +2,7 @@ package handler
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	oidcPkg "Aegis/controller/internal/oidc"
+	"Aegis/controller/internal/repository"
 	"Aegis/controller/internal/service"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -66,15 +68,23 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	return f
 }
 
-func newFakeOIDCRouter(t *testing.T, idp *fakeIdP) *gin.Engine {
+type fakeOIDCEnv struct {
+	r        *gin.Engine
+	db       *sql.DB
+	userRepo repository.UserRepository
+	mapping  *oidcPkg.RoleMappingRules
+}
+
+func newFakeOIDCEnv(t *testing.T, idp *fakeIdP, tokenLifetime time.Duration) *fakeOIDCEnv {
 	t.Helper()
 	db, cleanup := setupTestDB(t)
 	t.Cleanup(cleanup)
 	userRepo, roleRepo := createReposFromDB(t, db)
 	authSvc := service.NewAuthService(userRepo, service.AuthConfig{
-		JwtAlgorithm: "HS256", JWTKey: []byte("test-secret-key"), TokenLifetime: time.Hour,
+		JwtAlgorithm: "HS256", JWTKey: []byte("test-secret-key"), TokenLifetime: tokenLifetime,
 	})
 
+	mapping := &oidcPkg.RoleMappingRules{DefaultRole: "user"}
 	manager := &oidcPkg.OIDCManager{Providers: map[string]*oidcPkg.Provider{
 		"fake": {
 			Name: "fake",
@@ -84,7 +94,7 @@ func newFakeOIDCRouter(t *testing.T, idp *fakeIdP) *gin.Engine {
 				Scopes:   []string{gooidc.ScopeOpenID, "email"},
 			},
 			Verifier:    gooidc.NewVerifier(idp.srv.URL, nil, &gooidc.Config{ClientID: "test-client", InsecureSkipSignatureCheck: true}),
-			RoleMapping: &oidcPkg.RoleMappingRules{DefaultRole: "user"},
+			RoleMapping: mapping,
 		},
 	}}
 
@@ -92,7 +102,12 @@ func newFakeOIDCRouter(t *testing.T, idp *fakeIdP) *gin.Engine {
 	r := gin.New()
 	r.GET("/api/auth/oidc/login", h.Login)
 	r.GET("/api/auth/oidc/callback", h.Callback)
-	return r
+	return &fakeOIDCEnv{r: r, db: db, userRepo: userRepo, mapping: mapping}
+}
+
+func newFakeOIDCRouter(t *testing.T, idp *fakeIdP) *gin.Engine {
+	t.Helper()
+	return newFakeOIDCEnv(t, idp, time.Hour).r
 }
 
 func loginRedirect(t *testing.T, r *gin.Engine, provider string) (url.Values, *http.Cookie) {

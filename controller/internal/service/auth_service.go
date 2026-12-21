@@ -4,7 +4,10 @@ import (
 	"Aegis/controller/internal/models"
 	"Aegis/controller/internal/repository"
 	"Aegis/controller/internal/utils"
+	"crypto/hmac"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -69,6 +72,8 @@ type AuthService interface {
 	GetCurrentUser(username string) (*CurrentUserInfo, error)
 	RefreshToken(token string) (*TokenResult, error)
 	GenerateAccessToken(claims *models.Claims) (string, error)
+	IssueSession(userID int, username, provider string) (*LoginResult, error)
+	DeriveKey(purpose string) []byte
 }
 
 type authService struct {
@@ -107,6 +112,14 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 		return nil, ErrAccountDisabled
 	}
 
+	userID, err := s.userRepo.GetIDByUsername(username)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user ID: %w", err)
+	}
+	return s.IssueSession(userID, username, "local")
+}
+
+func (s *authService) IssueSession(userID int, username, provider string) (*LoginResult, error) {
 	roleName, roleID, err := s.userRepo.GetRoleAndIDByUsername(username)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get role for user %q: %w", username, err)
@@ -117,7 +130,7 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 		Username: username,
 		Role:     roleName,
 		RoleID:   roleID,
-		Provider: "local",
+		Provider: provider,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			Issuer:    "aegis-controller",
@@ -135,11 +148,6 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 		return nil, fmt.Errorf("refresh token generation error: %w", err)
 	}
 
-	userID, err := s.userRepo.GetIDByUsername(username)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user ID: %w", err)
-	}
-
 	refreshExpiry := time.Now().Add(refreshTokenLifetime)
 	if err := s.userRepo.CreateRefreshToken(refreshToken, userID, refreshExpiry); err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
@@ -152,6 +160,16 @@ func (s *authService) Login(username, password string) (*LoginResult, error) {
 		RefreshExpiry: refreshExpiry,
 		RoleName:      roleName,
 	}, nil
+}
+
+func (s *authService) DeriveKey(purpose string) []byte {
+	secret := s.cfg.JWTKey
+	if s.cfg.JwtAlgorithm == "RS256" {
+		secret = x509.MarshalPKCS1PrivateKey(s.cfg.PrivateKey)
+	}
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("aegis/derive/" + purpose))
+	return m.Sum(nil)
 }
 
 func (s *authService) Logout(refreshToken string) error {

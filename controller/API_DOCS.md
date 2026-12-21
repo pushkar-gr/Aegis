@@ -105,14 +105,16 @@ The system implements a hierarchical Role-Based Access Control (RBAC) model.
 
 - **Endpoint**: `GET /api/auth/oidc/login?provider={name}`
 - **Description**: Redirects the browser to the provider's authorization URL.
-  The authorization request carries a PKCE `S256` challenge (all providers) and, for OpenID Connect providers, a `nonce`; the matching verifier and nonce are kept server-side. The response also sets a short-lived (10 min) `oidc_state` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/api/auth/oidc`) holding the `state`, which binds the login to this browser.
+  The authorization request carries a PKCE `S256` challenge (all providers) and, for OpenID Connect providers, a `nonce`; the matching verifier and nonce are never exposed. The response also sets a short-lived (10 min) `oidc_state` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/api/auth/oidc`) holding the `state`, verifier and nonce, encrypted and authenticated with a key derived from the JWT signing secret. This binds the login to this browser and keeps the controller stateless: a login can finish after a restart or on another instance that shares the same secret.
 - **Response**: `307 Temporary Redirect`
 
 #### OIDC Callback
 
 - **Endpoint**: `GET /api/auth/oidc/callback?state={state}&code={code}`
 - **Description**: Handles the authorization code returned by the provider, creates or updates the local user, and sets a session cookie.
-  The `state` query parameter must equal the `oidc_state` cookie set by the login request, otherwise the callback is rejected with `400` (this stops login CSRF). The cookie is cleared once used. The code is redeemed together with the PKCE verifier, and for OpenID Connect providers the ID token's `nonce` must equal the one sent at login, otherwise the login fails with `401`.
+  The `oidc_state` cookie must decrypt and be unexpired, and its state must equal the `state` query parameter, otherwise the callback is rejected with `400` (this stops login CSRF). The cookie is cleared once used. The code is redeemed together with the PKCE verifier, and for OpenID Connect providers the ID token's `nonce` must equal the one sent at login, otherwise the login fails with `401`.
+  The session is issued exactly like a local login: the access token has the configured lifetime and its role claim is the role stored in the database.
+  **Role policy**: the identity provider is the source of truth for SSO accounts. On every SSO login the role mapping is applied; if it differs from the stored role, the database is updated and the user's existing sessions are revoked. Roles are never taken from claims directly. The `root` role is managed locally: a mapping that resolves to `root` is refused with `403`, and an account that is already `root` is never changed by SSO.
 - **Response**: `307 Temporary Redirect` to `/static/pages/dashboard.html` (sets `token` and `refresh_token` cookies)
 
 ---
