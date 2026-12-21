@@ -9,7 +9,7 @@ COPY . .
 RUN CGO_ENABLED=1 go build -o controller ./main.go
 
 # Run Stage
-FROM alpine:3.24.4
+FROM alpine:3.25.1
 WORKDIR /app
 RUN apk add --no-cache openssl ca-certificates
 COPY --from=builder /app/controller .
